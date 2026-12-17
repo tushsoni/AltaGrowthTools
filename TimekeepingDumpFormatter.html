@@ -1,0 +1,404 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Schedule Transformer</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js"></script>
+<style>
+  :root {
+    --bg: #f4f5f7;
+    --surface: #ffffff;
+    --border: #d9dce1;
+    --text: #1d2026;
+    --muted: #6b7280;
+    --accent: #1f6feb;
+    --head-bg: #000000;
+    --head-fg: #ffffff;
+    --warn-bg: #fff7e0;
+    --warn-fg: #8a5a00;
+    --ok-bg: #e8f6ec;
+    --ok-fg: #1e7a3c;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: Calibri, "Segoe UI", Arial, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+  }
+  header.app {
+    padding: 14px 20px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  header.app h1 { font-size: 18px; margin: 0; }
+  .actions { display: flex; gap: 8px; flex-wrap: wrap; }
+  button, label.btn {
+    font: inherit;
+    font-size: 14px;
+    padding: 7px 14px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+    cursor: pointer;
+  }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  input[type=file] { display: none; }
+
+  .tabs {
+    display: flex;
+    gap: 2px;
+    padding: 0 20px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+  }
+  .tab {
+    border: none;
+    border-bottom: 3px solid transparent;
+    border-radius: 0;
+    padding: 10px 16px;
+    background: none;
+    color: var(--muted);
+  }
+  .tab.active { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
+
+  .status { padding: 8px 20px; font-size: 13px; display: none; }
+  .status.ok { display: block; background: var(--ok-bg); color: var(--ok-fg); }
+  .status.warn { display: block; background: var(--warn-bg); color: var(--warn-fg); }
+
+  main { flex: 1; min-height: 0; padding: 12px 20px 20px; }
+  .panel { display: none; height: 100%; }
+  .panel.active { display: block; }
+  .grid-wrap {
+    height: 100%;
+    overflow: auto;
+    background: var(--surface);
+    border: 1px solid var(--border);
+  }
+  table { border-collapse: collapse; font-size: 14px; white-space: nowrap; }
+  thead th {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    background: var(--head-bg);
+    color: var(--head-fg);
+    font-weight: 700;
+    text-align: left;
+    padding: 4px 10px;
+    border-right: 1px solid #333;
+  }
+  tbody td { padding: 3px 10px; border: 1px solid #000; }
+  tbody tr:nth-child(even) td { background: #fafbfc; }
+  .empty {
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--muted);
+    font-size: 15px;
+    text-align: center;
+    padding: 20px;
+  }
+</style>
+</head>
+<body>
+
+<header class="app">
+  <h1>Schedule Transformer</h1>
+  <div class="actions">
+    <label class="btn" id="uploadBtn" for="csvInput">Upload .csv</label>
+    <input type="file" id="csvInput" accept=".csv,text/csv">
+    <button class="primary" id="exportBtn" disabled>Export .xlsx</button>
+  </div>
+</header>
+
+<nav class="tabs">
+  <button class="tab active" data-tab="schedule">Schedule</button>
+  <button class="tab" data-tab="timekeeping">Timekeeping</button>
+  <button class="tab" data-tab="extrapay">Extra Pay</button>
+</nav>
+
+<div class="status" id="status"></div>
+
+<main>
+  <section class="panel active" id="panel-schedule">
+    <div class="grid-wrap" id="grid-schedule">
+      <div class="empty">Upload the raw Schedule .csv to transform it.</div>
+    </div>
+  </section>
+  <section class="panel" id="panel-timekeeping">
+    <div class="grid-wrap" id="grid-timekeeping">
+      <div class="empty">Upload the raw Timekeeping .csv to transform it.</div>
+    </div>
+  </section>
+  <section class="panel" id="panel-extrapay">
+    <div class="grid-wrap" id="grid-extrapay">
+      <div class="empty">Upload the raw Extra Pay .csv to transform it.</div>
+    </div>
+  </section>
+</main>
+
+<script>
+// Per-tab layout. `aliases` lists other raw header names that should fill a target column.
+const TABS = {
+  schedule: {
+    sheet: "Schedule",
+    columns: [
+      "Store Number", "Employee ID", "First Name", "Last Name", "Shift Date", "Position",
+      "Shift Start Time", "Shift End Time", "Break Start Time", "Break End Time",
+      "Break Minutes", "Break Type", "Regular Hours", "Overtime Hours",
+      "Double Time Hours", "Total Shift Hours", "Weekly Scheduled Hours"
+    ],
+    numeric: ["Employee ID", "Break Minutes", "Regular Hours", "Overtime Hours",
+              "Double Time Hours", "Total Shift Hours", "Weekly Scheduled Hours"],
+    dates: ["Shift Date"],
+    aliases: {}
+  },
+  timekeeping: {
+    sheet: "Timekeeping",
+    columns: [
+      "Store Name", "First Name", "Last Name", "Email ID", "Employee ID", "Busi Date",
+      "Clock In Time", "Clock Out Time", "Modified Values", "Modified By",
+      "Start Break", "End Break", "Break Length", "Break Type", "Job Code",
+      "Reg Hours", "OT Hours", "DT Hours", "Total Hours",
+      "Reg Pay", "OT Pay", "DT Pay", "Total Pay", "Punch Pay Rate"
+    ],
+    numeric: ["Employee ID", "Break Length", "Reg Hours", "OT Hours", "DT Hours", "Total Hours",
+              "Reg Pay", "OT Pay", "DT Pay", "Total Pay", "Punch Pay Rate"],
+    dates: ["Busi Date"],
+    aliases: {}
+  },
+  extrapay: {
+    sheet: "Extra Pay",
+    columns: [
+      "Store Number", "Employee ID", "First Name", "Last Name", "Busi Date",
+      "Extra Pay Reason", "Extra Pay Amount", "Extra Hours", "Pay Rate", "Total Extra Pay",
+      "Comment", "Last Updated By", "Last Updated At"
+    ],
+    numeric: ["Employee ID", "Extra Pay Amount", "Extra Hours", "Pay Rate", "Total Extra Pay"],
+    dates: ["Busi Date"],
+    datetimes: ["Last Updated At"],
+    aliases: {}
+  }
+};
+for (const t of Object.values(TABS)) {
+  t.numeric = new Set(t.numeric);
+  t.dates = new Set(t.dates);
+  t.datetimes = new Set(t.datetimes || []);
+  t.rows = null;   // array of arrays in t.columns order
+}
+
+const SNO_KEYS = new Set(["sno", "srno", "serialno", "serialnumber", "slno", "no", ""]);
+const norm = s => String(s ?? "").replace(/^﻿/, "").toLowerCase().replace(/[^a-z0-9]/g, "");
+
+let activeTab = "schedule";
+const $ = id => document.getElementById(id);
+
+function refreshActions() {
+  const tab = TABS[activeTab];
+  $("uploadBtn").style.display = tab ? "" : "none";
+  $("exportBtn").disabled = !(tab && tab.rows);
+}
+
+// Tabs
+document.querySelectorAll(".tab").forEach(btn => {
+  btn.addEventListener("click", () => {
+    activeTab = btn.dataset.tab;
+    document.querySelectorAll(".tab").forEach(b => b.classList.toggle("active", b === btn));
+    document.querySelectorAll(".panel").forEach(p => p.classList.toggle("active", p.id === "panel-" + activeTab));
+    $("status").className = "status";
+    refreshActions();
+  });
+});
+
+function setStatus(type, msg) {
+  const el = $("status");
+  el.className = "status " + type;
+  el.textContent = msg;
+}
+
+$("csvInput").addEventListener("change", e => {
+  const file = e.target.files[0];
+  e.target.value = "";
+  if (!file || !TABS[activeTab]) return;
+  const tabKey = activeTab;
+  Papa.parse(file, {
+    skipEmptyLines: "greedy",
+    complete: res => transform(tabKey, res.data, file.name),
+    error: err => setStatus("warn", "Could not read file: " + err.message)
+  });
+});
+
+function transform(tabKey, data, fileName) {
+  const tab = TABS[tabKey];
+  if (!data.length) { setStatus("warn", "The file is empty."); return; }
+
+  const rawHeader = data[0].map(h => String(h ?? "").trim());
+  const indexByKey = {};
+  rawHeader.forEach((h, i) => {
+    const k = norm(h);
+    if (!(k in indexByKey)) indexByKey[k] = i;
+  });
+
+  const namesFor = col => [col, ...(tab.aliases[col] || [])];
+  const mapping = tab.columns.map(col => {
+    for (const name of namesFor(col)) {
+      const idx = indexByKey[norm(name)];
+      if (idx !== undefined) return idx;
+    }
+    return -1;
+  });
+  const missing = tab.columns.filter((_, i) => mapping[i] === -1);
+  const targetKeys = new Set(tab.columns.flatMap(namesFor).map(norm));
+  const dropped = rawHeader.filter(h => !targetKeys.has(norm(h)) && !SNO_KEYS.has(norm(h)));
+
+  let badDates = 0;
+  tab.rows = data.slice(1).map(r =>
+    mapping.map((idx, i) => {
+      const v = idx === -1 ? "" : String(r[idx] ?? "").trim();
+      const col = tab.columns[i];
+      if (!v) return v;
+      if (tab.dates.has(col)) {
+        const d = parseDate(v);
+        if (!d) { badDates++; return v; }
+        return formatDate(d);
+      }
+      if (tab.datetimes.has(col)) {
+        const out = formatDateTime(v);
+        if (!out) { badDates++; return v; }
+        return out;
+      }
+      return v;
+    })
+  );
+
+  renderGrid(tabKey);
+  refreshActions();
+
+  let msg = `${fileName}: ${tab.rows.length} rows transformed.`;
+  if (missing.length) msg += ` Missing columns (left blank): ${missing.join(", ")}.`;
+  if (dropped.length) msg += ` Ignored columns: ${dropped.join(", ")}.`;
+  if (badDates) msg += ` ${badDates} date value(s) could not be read and were left as-is.`;
+  setStatus(missing.length || dropped.length || badDates ? "warn" : "ok", msg);
+}
+
+// Returns {y, m, d} or null. Numeric dates are read as MM/DD unless the first part is > 12.
+function parseDate(v) {
+  const valid = (y, m, d) => {
+    if (y < 100) y += 2000;
+    const dt = new Date(Date.UTC(y, m - 1, d));
+    return dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d ? { y, m, d } : null;
+  };
+  let m;
+  if ((m = v.match(/^(\d{4})[-\/.](\d{1,2})[-\/.](\d{1,2})\b/))) return valid(+m[1], +m[2], +m[3]);
+  if ((m = v.match(/^(\d{1,2})[-\/.](\d{1,2})[-\/.](\d{2}|\d{4})\b/))) {
+    const a = +m[1], b = +m[2], y = +m[3];
+    return a > 12 ? valid(y, b, a) : valid(y, a, b);
+  }
+  if (/^\d+(\.\d+)?$/.test(v)) {             // Excel serial date
+    const n = Math.floor(Number(v));
+    if (n < 1 || n > 2958465) return null;
+    const dt = new Date(Date.UTC(1899, 11, 30) + n * 86400000);
+    return { y: dt.getUTCFullYear(), m: dt.getUTCMonth() + 1, d: dt.getUTCDate() };
+  }
+  const t = Date.parse(v);                  // e.g. "Oct 27, 2026"
+  if (isNaN(t)) return null;
+  const dt = new Date(t);
+  return { y: dt.getFullYear(), m: dt.getMonth() + 1, d: dt.getDate() };
+}
+
+const pad = n => String(n).padStart(2, "0");
+const formatDate = ({ y, m, d }) => `${pad(m)}/${pad(d)}/${y}`;
+
+// Reformats the date part to MM/DD/YYYY and keeps the time part as it was.
+function formatDateTime(v) {
+  const m = v.match(/^(\d{4}[-\/.]\d{1,2}[-\/.]\d{1,2}|\d{1,2}[-\/.]\d{1,2}[-\/.]\d{2,4})(?:[T\s]+(.*))?$/);
+  if (!m) {
+    const d = parseDate(v);
+    return d ? formatDate(d) : null;
+  }
+  const d = parseDate(m[1]);
+  if (!d) return null;
+  return m[2] ? `${formatDate(d)} ${m[2]}` : formatDate(d);
+}
+
+function esc(s) {
+  return s.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+}
+
+function renderGrid(tabKey) {
+  const tab = TABS[tabKey];
+  const head = "<tr>" + tab.columns.map(c => `<th>${esc(c)}</th>`).join("") + "</tr>";
+  const body = tab.rows.map(r =>
+    "<tr>" + r.map(v => `<td>${esc(v)}</td>`).join("") + "</tr>"
+  ).join("");
+  $("grid-" + tabKey).innerHTML = `<table><thead>${head}</thead><tbody>${body}</tbody></table>`;
+}
+
+function toCellValue(tab, col, v) {
+  if (v === "") return null;
+  if (tab.dates.has(col) || tab.datetimes.has(col)) return v;   // kept as MM/DD/YYYY text so Excel can't change the separator
+  if (tab.numeric.has(col)) {
+    const n = Number(v.replace(/,/g, ""));
+    if (!isNaN(n)) return n;
+  }
+  return v;
+}
+
+$("exportBtn").addEventListener("click", async () => {
+  const tab = TABS[activeTab];
+  if (!tab || !tab.rows) return;
+  const wb = new ExcelJS.Workbook();
+
+  const ws = wb.addWorksheet(tab.sheet, { views: [{ state: "frozen", ySplit: 1 }] });
+  const headerRow = ws.addRow(tab.columns);
+  headerRow.eachCell(cell => {
+    cell.font = { name: "Calibri", size: 11, bold: true, color: { argb: "FFFFFFFF" } };
+    cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF000000" } };
+    cell.alignment = { vertical: "middle" };
+  });
+
+  tab.rows.forEach(r => ws.addRow(r.map((v, i) => toCellValue(tab, tab.columns[i], v))));
+
+  ws.eachRow(row => {
+    tab.columns.forEach((_, i) => {
+      const cell = row.getCell(i + 1);
+      cell.alignment = { ...(cell.alignment || {}), horizontal: "left" };
+      cell.border = {
+        top: { style: "thin", color: { argb: "FF000000" } },
+        left: { style: "thin", color: { argb: "FF000000" } },
+        bottom: { style: "thin", color: { argb: "FF000000" } },
+        right: { style: "thin", color: { argb: "FF000000" } }
+      };
+    });
+  });
+
+  ws.columns.forEach((col, i) => {
+    let max = tab.columns[i].length;
+    tab.rows.forEach(r => { if (r[i].length > max) max = r[i].length; });
+    col.width = Math.min(max + 3, 40);
+  });
+
+  const buf = await wb.xlsx.writeBuffer();
+  const blob = new Blob([buf], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = tab.sheet + ".xlsx";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+});
+</script>
+</body>
+</html>
